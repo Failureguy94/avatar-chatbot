@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avatar Chatbot</title>
+<style>
+  body { margin:0; font-family:system-ui,sans-serif; background:#111; color:#eee;
+         display:flex; flex-direction:column; align-items:center; gap:16px; padding:24px; }
+  svg { width:260px; height:260px; }
+  #log { width:min(560px,100%); min-height:80px; font-size:15px; line-height:1.5; }
+  .you { color:#8ab4f8; } .bot { color:#e8eaed; }
+  form { display:flex; gap:8px; width:min(560px,100%); }
+  input { flex:1; padding:10px; border-radius:8px; border:1px solid #333; background:#1c1c1c; color:#eee; }
+  button { padding:10px 14px; border-radius:8px; border:0; background:#3b6fe0; color:#fff; cursor:pointer; }
+  button.rec { background:#d33; }
+</style>
+</head>
+<body>
+  <!-- Placeholder avatar: the mouth opens with the audio volume. Replace with a
+       real lip-sync renderer (see README roadmap). -->
+  <svg viewBox="0 0 200 200">
+    <circle cx="100" cy="100" r="90" fill="#f1c9a5"/>
+    <circle cx="68" cy="82" r="9" fill="#222"/><circle cx="132" cy="82" r="9" fill="#222"/>
+    <ellipse id="mouth" cx="100" cy="140" rx="24" ry="3" fill="#7a2a2a"/>
+  </svg>
+  <div id="log"></div>
+  <form id="form">
+    <input id="text" placeholder="Type, or press the mic and talk" autocomplete="off">
+    <button type="button" id="mic">Mic</button>
+    <button>Send</button>
+  </form>
+
+<script>
+const $ = id => document.getElementById(id);
+const history = [];
+const mouth = $("mouth");
+let audioCtx;
+
+function addLine(cls, who, text) {
+  const d = document.createElement("div");
+  d.className = cls; d.textContent = who + ": " + text;
+  $("log").appendChild(d);
+}
+
+async function send(message) {
+  if (!message.trim()) return;
+  addLine("you", "You", message);
+  const r = await fetch("/api/chat", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({message, history})
+  });
+  if (!r.ok) { addLine("bot", "Error", await r.text()); return; }
+  const {reply, audio_b64} = await r.json();
+  history.push({role: "user", content: message}, {role: "assistant", content: reply});
+  addLine("bot", "Avatar", reply);
+  speak(audio_b64);
+}
+
+function speak(b64) {
+  const audio = new Audio("data:audio/mpeg;base64," + b64);
+  audioCtx = audioCtx || new AudioContext();
+  const src = audioCtx.createMediaElementSource(audio);
+  const an = audioCtx.createAnalyser(); an.fftSize = 256;
+  src.connect(an); an.connect(audioCtx.destination);
+  const buf = new Uint8Array(an.frequencyBinCount);
+  (function tick() {
+    an.getByteTimeDomainData(buf);
+    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+    mouth.setAttribute("ry", 3 + Math.min(peak / 128, 1) * 26);
+    if (!audio.ended) requestAnimationFrame(tick); else mouth.setAttribute("ry", 3);
+  })();
+  audio.play();
+}
+
+$("form").onsubmit = e => { e.preventDefault(); const t = $("text").value; $("text").value = ""; send(t); };
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SR) {
+  const rec = new SR(); rec.lang = "en-US";
+  rec.onresult = e => send(e.results[0][0].transcript);
+  rec.onend = () => $("mic").classList.remove("rec");
+  $("mic").onclick = () => { $("mic").classList.add("rec"); rec.start(); };
+} else { $("mic").disabled = true; $("mic").title = "Speech recognition not supported in this browser"; }
+</script>
+</body>
+</html>

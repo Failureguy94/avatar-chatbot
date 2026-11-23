@@ -3,7 +3,7 @@
 A talking avatar chatbot: you speak or type, an LLM replies, and the avatar says it out loud.
 
 ```
-mic/text -> browser STT -> FastAPI /api/chat -> Claude -> TTS (mp3) -> browser plays audio -> avatar mouth moves
+mic/text -> browser STT -> FastAPI /api/chat -> Claude (streamed) -> per-sentence TTS (mp3) -> browser queues + plays -> avatar mouth moves
 ```
 
 ## Run
@@ -26,7 +26,7 @@ Open http://127.0.0.1:8000 (use Chrome or Edge for mic input).
 
 ## Roadmap
 
-1. Stream LLM tokens and TTS audio to cut latency.
+1. ~~Stream LLM tokens and TTS audio to cut latency.~~ Done: replies stream sentence by sentence as NDJSON.
 2. Swap the cartoon face for a realistic one: HeyGen/D-ID/Tavus APIs (easiest) or open-source LivePortrait / SadTalker / Wav2Lip (self-hosted, needs a GPU).
 3. Swap in better TTS (ElevenLabs, OpenAI) and server-side STT (Whisper) for browsers without speech recognition.
 4. Switch the transport to WebRTC for real-time conversation.

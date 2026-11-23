@@ -21,9 +21,10 @@
        real lip-sync renderer (see README roadmap). -->
   <svg viewBox="0 0 200 200">
     <circle cx="100" cy="100" r="90" fill="#f1c9a5"/>
-    <circle cx="68" cy="82" r="9" fill="#222"/><circle cx="132" cy="82" r="9" fill="#222"/>
+    <ellipse class="eye" cx="68" cy="82" rx="9" ry="9" fill="#222"/><ellipse class="eye" cx="132" cy="82" rx="9" ry="9" fill="#222"/>
     <ellipse id="mouth" cx="100" cy="140" rx="24" ry="3" fill="#7a2a2a"/>
   </svg>
+  <div id="status" style="height:18px;color:#888;font-size:13px"></div>
   <div id="log"></div>
   <form id="form">
     <input id="text" placeholder="Type, or press the mic and talk" autocomplete="off">
@@ -35,44 +36,90 @@
 const $ = id => document.getElementById(id);
 const history = [];
 const mouth = $("mouth");
-let audioCtx;
+let audioCtx, analyser;
 
 function addLine(cls, who, text) {
   const d = document.createElement("div");
   d.className = cls; d.textContent = who + ": " + text;
   $("log").appendChild(d);
+  return d;
 }
 
+// --- Chat: read the NDJSON stream, one {text, audio_b64} per sentence -------------
+let busy = false;
 async function send(message) {
-  if (!message.trim()) return;
+  if (!message.trim() || busy) return;
+  busy = true; $("status").textContent = "thinking...";
   addLine("you", "You", message);
-  const r = await fetch("/api/chat", {
-    method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({message, history})
-  });
-  if (!r.ok) { addLine("bot", "Error", await r.text()); return; }
-  const {reply, audio_b64} = await r.json();
-  history.push({role: "user", content: message}, {role: "assistant", content: reply});
-  addLine("bot", "Avatar", reply);
-  speak(audio_b64);
+  let line = null, full = "";
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({message, history})
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const msg = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+        if (msg.error) throw new Error(msg.error);
+        full += (full ? " " : "") + msg.text;
+        if (!line) line = addLine("bot", "Avatar", "");
+        line.textContent = "Avatar: " + full;
+        enqueue(msg.audio_b64);
+      }
+    }
+    history.push({role: "user", content: message}, {role: "assistant", content: full});
+  } catch (e) {
+    addLine("bot", "Error", e.message);
+  } finally {
+    busy = false; $("status").textContent = "";
+  }
 }
 
-function speak(b64) {
+// --- Playback: sentences play back-to-back; one analyser drives the mouth ---------
+const queue = []; let playing = false;
+function enqueue(b64) { queue.push(b64); if (!playing) playNext(); }
+
+function playNext() {
+  const b64 = queue.shift();
+  if (!b64) { playing = false; return; }
+  playing = true;
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    analyser = audioCtx.createAnalyser(); analyser.fftSize = 256;
+    analyser.connect(audioCtx.destination);
+    animateMouth();
+  }
   const audio = new Audio("data:audio/mpeg;base64," + b64);
-  audioCtx = audioCtx || new AudioContext();
-  const src = audioCtx.createMediaElementSource(audio);
-  const an = audioCtx.createAnalyser(); an.fftSize = 256;
-  src.connect(an); an.connect(audioCtx.destination);
-  const buf = new Uint8Array(an.frequencyBinCount);
-  (function tick() {
-    an.getByteTimeDomainData(buf);
-    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
-    mouth.setAttribute("ry", 3 + Math.min(peak / 128, 1) * 26);
-    if (!audio.ended) requestAnimationFrame(tick); else mouth.setAttribute("ry", 3);
-  })();
-  audio.play();
+  audioCtx.createMediaElementSource(audio).connect(analyser);
+  audio.onended = audio.onerror = playNext;
+  audio.play().catch(playNext);
 }
 
+function animateMouth() {
+  const buf = new Uint8Array(analyser.frequencyBinCount);
+  (function tick() {
+    let peak = 0;
+    if (playing) { analyser.getByteTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v - 128)); }
+    mouth.setAttribute("ry", 3 + Math.min(peak / 128, 1) * 26);
+    requestAnimationFrame(tick);
+  })();
+}
+
+// --- Blinking ---------------------------------------------------------------------
+(function blink() {
+  const eyes = document.querySelectorAll(".eye");
+  eyes.forEach(e => e.setAttribute("ry", 1));
+  setTimeout(() => { eyes.forEach(e => e.setAttribute("ry", 9)); setTimeout(blink, 2000 + Math.random() * 3000); }, 120);
+})();
+
+// --- Input ------------------------------------------------------------------------
 $("form").onsubmit = e => { e.preventDefault(); const t = $("text").value; $("text").value = ""; send(t); };
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;

@@ -1,4 +1,6 @@
 import os
+import re
+from typing import AsyncIterator
 
 import anthropic
 
@@ -10,13 +12,29 @@ SYSTEM = (
 
 _client = None
 
+# A sentence ends at . ! ? followed by whitespace (so "3.5" or "e.g." mid-token don't split early).
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
-def generate_reply(message: str, history: list[dict]) -> str:
+
+def _client_() -> anthropic.AsyncAnthropic:
     global _client
     if _client is None:
-        _client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
+        _client = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY
+    return _client
+
+
+async def stream_sentences(message: str, history: list[dict]) -> AsyncIterator[str]:
+    """Stream the reply from Claude and yield it one complete sentence at a time."""
     messages = history + [{"role": "user", "content": message}]
-    resp = _client.messages.create(
+    buf = ""
+    async with _client_().messages.stream(
         model=MODEL, max_tokens=300, system=SYSTEM, messages=messages
-    )
-    return "".join(b.text for b in resp.content if b.type == "text")
+    ) as stream:
+        async for token in stream.text_stream:
+            buf += token
+            *done, buf = _SENTENCE_END.split(buf)
+            for s in done:
+                if s.strip():
+                    yield s.strip()
+    if buf.strip():
+        yield buf.strip()
